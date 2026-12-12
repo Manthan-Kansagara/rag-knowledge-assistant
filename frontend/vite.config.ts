@@ -9,12 +9,16 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss()],
     server: {
       port: 5173,
+      allowedHosts: [".vercel.run"],
       proxy: {
         "/api": {
           target: env.VITE_DEV_API_PROXY || "http://127.0.0.1:8000",
           changeOrigin: true,
         },
       },
+    },
+    preview: {
+      allowedHosts: [".vercel.run"],
     },
     test: {
       environment: "jsdom",
