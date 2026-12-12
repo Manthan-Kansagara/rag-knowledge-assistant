@@ -107,3 +107,20 @@
 
 
 
+## 17. Cross-Origin Refresh Cookies (`SameSite=None; Secure` in Production)
+- **Decision:** Keep `REFRESH_COOKIE_SAMESITE` configurable via settings, defaulting to `"lax"` in local HTTP development and `"none"` whenever `effective_cookie_secure` is `True` (when `APP_ENV=production`), enforced by startup validation.
+- **Why:** Deploying the frontend on Vercel (`*.vercel.app`) and backend on Render (`*.onrender.com`) puts them on separate sites. Modern browsers withhold `SameSite=Lax` cookies on cross-site `fetch(..., { credentials: "include" })` requests, causing silent refreshes to fail; `SameSite=None; Secure` restores cross-site cookie delivery over HTTPS.
+- **Alternatives considered:** Storing refresh tokens in `localStorage`, or proxying API requests through Vercel rewrites.
+- **Tradeoff:** Cross-site cookies require explicit `CORS_ORIGINS` (never `*`) and HTTPS in production.
+
+## 18. Per-User & Per-Route In-Process Rate Limiting
+- **Decision:** Reuse `SlidingWindowRateLimiter` across `/auth/register` + `/auth/login` (keyed by path + client IP), `/auth/refresh` (separate higher threshold), `/documents` upload (keyed by `user.id`), and `/conversations/{id}/messages` (keyed by `user.id`).
+- **Why:** Scoped per-user keys stop one noisy user from exhausting OpenAI/Groq quotas without blocking coworkers on a shared IP, while separating refresh limits stops normal page reloads from tripping login brute-force protection. Reusing the in-process limiter avoids adding a Redis dependency during v1.
+- **Alternatives considered:** Adding `slowapi` + Redis immediately, or using one global IP limit.
+- **Tradeoff:** In-memory sliding windows reset on container restart and are per-worker process; upgrading to Redis for multi-worker production is planned for Phase 2.
+
+## 19. Non-Root Production `Dockerfile` & Startup Migrations
+- **Decision:** Package the backend in a pinned `python:3.12.8-slim-bookworm` container running as a dedicated `appuser`, installing runtime dependencies only (`uv sync --frozen --no-dev`), and running `alembic upgrade head` inside `scripts/start.sh` before `exec uvicorn`.
+- **Why:** Dropping `dev` dependencies (`pytest`, `mypy`, `ruff`) reduces image size and attack surface, running non-root follows container least-privilege best practices, and running Alembic on startup ensures schema migrations apply cleanly on managed Postgres hosts (such as Neon) without needing paid release jobs.
+- **Alternatives considered:** Running as `root` with all dev dependencies, or running migrations manually via SSH before every deploy.
+- **Tradeoff:** Automatic migrations assume single-instance startups or backward-compatible schema changes; multi-replica production deploys should run migrations as a dedicated pre-deploy step.
