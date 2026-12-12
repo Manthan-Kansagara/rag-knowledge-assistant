@@ -1,0 +1,53 @@
+# Architecture & Design Decisions
+
+## 1. Synchronous SQLAlchemy Sessions
+- **Decision:** Use synchronous SQLAlchemy 2.x (`Session`) with `psycopg` (v3) and standard `def` FastAPI path functions for database-backed endpoints.
+- **Why:** FastAPI runs synchronous `def` routes in an internal threadpool automatically, so they do not block the event loop. Sync SQLAlchemy avoids `MissingGreenlet` lazy-loading issues and works cleanly with Alembic.
+- **Alternatives considered:** Async SQLAlchemy (`AsyncSession` + `asyncpg`).
+- **Tradeoff:** Slightly lower theoretical connection concurrency under extreme load, which is acceptable for a portfolio RAG application.
+
+## 2. Dedicated PostgreSQL + pgvector Test Database (`rag_assistant_test`)
+- **Decision:** Run backend tests against a dedicated PostgreSQL + `pgvector` database (`rag_assistant_test`) on Docker host port `5435` rather than SQLite.
+- **Why:** SQLite does not support `pgvector` (`vector(1536)`), `TSVECTOR` generated columns, `JSONB`, or HNSW/GIN indexes. Testing on real Postgres catches SQL and constraint issues accurately. Port `5435` avoids colliding with native Postgres (`5432`) and other local Docker projects (`5434`).
+- **Alternatives considered:** Mocking vector search over SQLite or an in-memory vector store.
+- **Tradeoff:** Tests require a running Docker `pgvector` container locally and a Postgres service container in CI.
+
+## 3. Standard JSON Error Envelope
+- **Decision:** Return all API errors in one consistent shape: `{"error": {"code": "...", "message": "...", "details": ...}}`.
+- **Why:** Callers and the React frontend can rely on one predictable error format, and internal stack traces are never leaked to clients.
+- **Alternatives considered:** FastAPI's default `{"detail": ...}` responses.
+- **Tradeoff:** Requires custom exception handlers in `app/core/errors.py`.
+
+## 4. Argon2id Password Hashing (`pwdlib`), PyJWT & Refresh Token Flow
+- **Decision:** Hash passwords with Argon2id via `pwdlib[argon2]`, issue short-lived HS256 JWT access tokens (`30` min) held in React memory, and pair them with an opaque rotating `httpOnly` `refresh_token` cookie stored as a SHA-256 hash in `refresh_tokens`.
+- **Why:** Keeps long-lived credentials inaccessible to JavaScript (XSS protection) while surviving page reloads via `/api/v1/auth/refresh`.
+- **Alternatives considered:** Storing JWTs in `localStorage` or skipping refresh tokens.
+- **Tradeoff:** Requires a `refresh_tokens` table in PostgreSQL and same-origin API routing in production.
+
+## 5. `users.email` Unique Index and Lowercase Constraint
+- **Decision:** Normalize `users.email` to lowercase, enforce `email = lower(email)` with a `CHECK` constraint, and index it uniquely.
+- **Why:** Guarantees fast login lookups and prevents duplicate accounts differing only by letter case.
+- **Alternatives considered:** PostgreSQL `citext` extension.
+- **Tradeoff:** Standard `VARCHAR` + `CHECK` works across all Postgres hosts without extra extensions.
+
+## 6. Embedding Dimension `1536` (`text-embedding-3-small`)
+- **Decision:** Configure `chunks.embedding` as `vector(1536)` for OpenAI's `text-embedding-3-small` and store `embedding_model` on each chunk row.
+- **Why:** API-based embeddings keep backend RAM usage tiny (important on 512 MB free-tier container hosts like Render) compared to loading a local PyTorch embedding model. Recording `embedding_model` per chunk prevents silently mixing vectors from different models.
+- **Alternatives considered:** Local `sentence-transformers` (`384` dims) or Gemini `text-embedding-004` (`768` dims).
+- **Tradeoff:** Switching to a model with a different dimension later requires re-embedding existing chunks and an Alembic migration.
+
+## 7. HNSW Vector Index + Generated `tsv` GIN Index on `chunks`
+- **Decision:** Create an HNSW index (`vector_cosine_ops`) on `chunks.embedding` and a GIN index on a PostgreSQL generated `tsvector` column (`chunks.tsv`).
+- **Why:** HNSW gives fast approximate cosine similarity search without needing an initial training step like IVFFlat, and a `STORED` generated `tsv` column keeps full-text search tokens automatically updated in PostgreSQL for hybrid search (Slice 8).
+- **Alternatives considered:** IVFFlat vector index or computing `to_tsvector(...)` on the fly at query time.
+- **Tradeoff:** HNSW and `STORED` generated columns use slightly more disk space and insert time, which pays off on every retrieval query.
+
+## 8. Relational & Access-Filter Indexes Across RAG Tables
+- **Decision:** Add B-tree indexes on `documents(owner_id)`, `documents(visibility, status)`, `chunks(document_id)`, `conversations(user_id, created_at)`, `messages(conversation_id, created_at)`, and `feedback(message_id)`.
+- **Why:**
+  - `documents(owner_id)` and `(visibility, status)`: Every retrieval query and document list filters by `status = 'ready'` and `(visibility = 'shared' OR owner_id = current_user.id)`.
+  - `chunks(document_id)`: Joining chunks back to `documents` for access filtering and cascading deletes.
+  - `conversations(user_id, created_at)` and `messages(conversation_id, created_at)`: Fast user conversation lists and chronological message loading.
+  - `feedback(message_id)` + unique `(message_id, user_id)`: Fast feedback lookup while enforcing one rating per user per message.
+- **Alternatives considered:** Indexing only primary keys initially.
+- **Tradeoff:** Minor write overhead in exchange for fast filtered queries and joins.

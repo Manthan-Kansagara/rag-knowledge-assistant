@@ -1,0 +1,94 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=("../.env", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "RAG Knowledge Assistant"
+    app_version: str = "0.1.0"
+    app_env: str = "development"
+    debug: bool = True
+    log_level: str = "INFO"
+
+    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5435/rag_assistant"
+    jwt_secret: str = "dev-only-insecure-secret-change-in-production-32bytes"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 30
+    refresh_token_expire_days: int = 7
+    refresh_cookie_name: str = "refresh_token"
+    refresh_cookie_secure: bool | None = None
+
+    llm_provider: str = "groq"
+    llm_model: str = "openai/gpt-oss-20b"
+    llm_base_url: str = "https://api.groq.com/openai/v1"
+    llm_api_key: str = ""
+    llm_timeout_seconds: float = 30.0
+
+    embedding_provider: str = "openai"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dimension: int = 1536
+    embedding_base_url: str = "https://api.openai.com/v1"
+    embedding_api_key: str = ""
+    embedding_timeout_seconds: float = 30.0
+
+    upload_dir: str = "./uploads"
+    max_upload_bytes: int = 10 * 1024 * 1024
+    chunk_size_tokens: int = 600
+    chunk_overlap_tokens: int = 80
+    retrieval_mode: str = "vector"
+    top_n: int = 20
+    top_k: int = 5
+    min_relevance: float = 0.35
+
+    auth_rate_limit_max_requests: int = 10
+    auth_rate_limit_window_seconds: int = 60
+    refresh_rate_limit_max_requests: int = 60
+    refresh_rate_limit_window_seconds: int = 60
+    max_request_body_bytes: int = 65536
+    cors_origins: str = "http://localhost:5173"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        if self.refresh_cookie_secure is not None:
+            return self.refresh_cookie_secure
+        return self.app_env.lower() == "production"
+
+
+def validate_startup_settings(settings: Settings) -> None:
+    """Fail fast at startup if required configuration is missing or unsafe."""
+    if not settings.database_url.strip():
+        raise RuntimeError("DATABASE_URL must be set and non-empty.")
+    if not settings.jwt_secret.strip():
+        raise RuntimeError("JWT_SECRET must be set and non-empty.")
+    if settings.embedding_dimension <= 0:
+        raise RuntimeError("EMBEDDING_DIMENSION must be positive.")
+
+    if settings.app_env.lower() == "production":
+        if settings.debug:
+            raise RuntimeError("DEBUG must be false in production.")
+        if "postgres:postgres@localhost" in settings.database_url:
+            raise RuntimeError("DATABASE_URL cannot use the local dev default in production.")
+        if "dev-only-insecure-secret" in settings.jwt_secret or len(settings.jwt_secret) < 32:
+            raise RuntimeError("JWT_SECRET must be a strong 32+ character secret in production.")
+        origins = settings.cors_origins_list
+        if not origins or "*" in origins:
+            raise RuntimeError(
+                "CORS_ORIGINS must specify explicit origins (not '*') in production."
+            )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
