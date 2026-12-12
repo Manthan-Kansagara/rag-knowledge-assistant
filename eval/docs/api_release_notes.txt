@@ -1,0 +1,8 @@
+Northstar Knowledge API — Release Notes v2.4.0 (Release Tag: REL-2026-08)
+
+Summary of Changes:
+1. Batch Document Upload Header: Clients may now pass header X-Batch-Mode: async to queue up to 10 documents in one workflow without blocking on embedding calls. Maximum individual file upload size remains 10 MB (10,485,760 bytes) for PDF, DOCX, TXT, and MD formats.
+2. Retry Window Configuration: Transient upstream LLM retries now obey MAX_RETRY_WINDOW=45s and cap at 2 retries per request to prevent cascading gateway timeouts.
+3. Rate Limit Response Headers: Endpoints /api/v1/auth/login and /api/v1/conversations/{id}/messages now return X-RateLimit-Remaining and Retry-After headers when HTTP 429 is triggered.
+4. Deprecation Notice: Legacy endpoint POST /api/v1/ask-legacy (introduced in v1.8) is deprecated as of August 15, 2026 and will be permanently removed on November 30, 2026. Callers must migrate to POST /api/v1/conversations/{id}/messages.
+5. Hybrid Retrieval Tuning: Default Reciprocal Rank Fusion constant RRF_K=60 is now enabled when RETRIEVAL_MODE=hybrid, combining top 20 vector candidates and top 20 PostgreSQL full-text candidates before returning top 5 passages.
