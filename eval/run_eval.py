@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -25,7 +26,7 @@ import app.models  # noqa: E402, F401
 from app.core.config import Settings  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.db.base import Base  # noqa: E402
-from app.llm.base import LLMClient  # noqa: E402
+from app.llm.base import LLMClient, LLMUnavailableError  # noqa: E402
 from app.llm.embeddings import Embedder, OpenAIEmbedder  # noqa: E402
 from app.llm.provider import OpenAICompatibleLLMClient  # noqa: E402
 from app.models.chunk import Chunk  # noqa: E402
@@ -77,6 +78,7 @@ class EvalSummary:
     retrieval_mode: str
     chunk_size_tokens: int
     chunk_overlap_tokens: int
+    chunk_count: int
     top_k: int
     top_n: int
     min_relevance: float
@@ -90,6 +92,7 @@ class EvalSummary:
     answerable_non_abstain_rate: float
     unanswerable_abstain_rate: float
     embedder_api_calls: int
+    llm_errors: int
     failures: list[QuestionResult]
 
 
@@ -251,6 +254,7 @@ def run_evaluation(
     docs_dir: Path = DEFAULT_DOCS_DIR,
     dataset_path: Path = DEFAULT_DATASET_PATH,
     llm_client: LLMClient | None = None,
+    llm_delay_s: float = 0.0,
 ) -> EvalSummary:
     """Ingest eval docs into an isolated test user, evaluate all questions, and clean up."""
     questions = load_dataset(dataset_path)
@@ -263,6 +267,7 @@ def run_evaluation(
     eval_email = f"eval-{uuid.uuid4().hex[:10]}@example.com"
     results: list[QuestionResult] = []
     raw_hits = 0
+    llm_errors = 0
 
     with session_local() as db:
         eval_user = User(
@@ -277,7 +282,7 @@ def run_evaluation(
         db.refresh(eval_user)
 
         try:
-            _ingest_eval_docs(
+            chunk_count = _ingest_eval_docs(
                 db,
                 owner=eval_user,
                 docs_dir=docs_dir,
@@ -302,15 +307,21 @@ def run_evaluation(
                 abstained = len(outcome.relevant_chunks) == 0
                 answer_preview: str | None = None
                 if llm_client is not None and not abstained:
-                    qa_res = generate_grounded_answer(
-                        question=item.question,
-                        chunks=outcome.relevant_chunks,
-                        closest_chunks=outcome.closest_chunks,
-                        llm_client=llm_client,
-                        settings=settings,
-                    )
-                    abstained = qa_res.abstained
-                    answer_preview = qa_res.answer[:140]
+                    try:
+                        qa_res = generate_grounded_answer(
+                            question=item.question,
+                            chunks=outcome.relevant_chunks,
+                            closest_chunks=outcome.closest_chunks,
+                            llm_client=llm_client,
+                            settings=settings,
+                        )
+                        abstained = qa_res.abstained
+                        answer_preview = qa_res.answer[:140]
+                    except LLMUnavailableError:
+                        llm_errors += 1
+                        answer_preview = "[LLM_UNAVAILABLE]"
+                    if llm_delay_s > 0:
+                        time.sleep(llm_delay_s)
 
                 top = outcome.closest_chunks[0] if outcome.closest_chunks else None
                 if item.answerable:
@@ -398,6 +409,7 @@ def run_evaluation(
         retrieval_mode=settings.retrieval_mode,
         chunk_size_tokens=settings.chunk_size_tokens,
         chunk_overlap_tokens=settings.chunk_overlap_tokens,
+        chunk_count=chunk_count,
         top_k=settings.top_k,
         top_n=settings.top_n,
         min_relevance=settings.min_relevance,
@@ -411,6 +423,7 @@ def run_evaluation(
         answerable_non_abstain_rate=round(ans_non_abstain, 4),
         unanswerable_abstain_rate=round(unans_abstain, 4),
         embedder_api_calls=api_calls,
+        llm_errors=llm_errors,
         failures=failures,
     )
 
@@ -429,6 +442,7 @@ def _parse_args() -> argparse.Namespace:
         default=REPO_ROOT / ".local" / "eval_embeddings_cache.json",
     )
     parser.add_argument("--live-llm", action="store_true")
+    parser.add_argument("--llm-delay", type=float, default=0.0)
     parser.add_argument("--json-out", type=Path, default=None)
     return parser.parse_args()
 
@@ -478,12 +492,13 @@ def main() -> None:
         settings=settings,
         embedder=embedder,
         llm_client=llm_client,
+        llm_delay_s=args.llm_delay,
     )
 
     print(
         f"Eval [{summary.retrieval_mode}] chunk_size={summary.chunk_size_tokens} "
-        f"overlap={summary.chunk_overlap_tokens} top_k={summary.top_k} "
-        f"min_rel={summary.min_relevance} commit={summary.commit_hash}"
+        f"overlap={summary.chunk_overlap_tokens} chunks={summary.chunk_count} "
+        f"top_k={summary.top_k} min_rel={summary.min_relevance} commit={summary.commit_hash}"
     )
     print(
         f"  Questions: {summary.total_questions} "
@@ -500,6 +515,8 @@ def main() -> None:
         f"unans_ok={summary.unanswerable_abstain_rate:.4f})"
     )
     print(f"  OpenAI Embedding API calls (uncached batches): {summary.embedder_api_calls}")
+    if args.live_llm:
+        print(f"  Live LLM errors: {summary.llm_errors}")
     if summary.failures:
         print("  Failures:")
         for fail in summary.failures:
