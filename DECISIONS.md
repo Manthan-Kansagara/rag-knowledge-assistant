@@ -70,5 +70,12 @@
 - **Alternatives considered:** Installing the `openai` SDK or setting up a separate Celery/Redis worker queue immediately.
 - **Tradeoff:** FastAPI `BackgroundTasks` run inside the API process, so if the server restarts mid-upload an in-flight job is lost (unlike Redis/Celery). That is an explicit Phase 1 tradeoff; moving `ingest_document` to a worker queue later requires changing only how the task is enqueued.
 
+## 12. SQL-Level Access Filtering in Retrieval & `Reranker` Stub
+- **Decision:** Enforce document status (`ready`) and visibility (`owner_id = user.id OR visibility = 'shared'`, or all for `admin`) directly inside the PostgreSQL `WHERE` clause before `ORDER BY distance LIMIT top_k`, and define a `Reranker` protocol stub (`NoOpReranker`) for Phase 2.
+- **Why:** Post-filtering in Python after `LIMIT top_k` is both a security risk if missed and a recall bug—if another user's private chunks fill the top-k slots, authorized chunks get pushed out and the user receives zero results. Filtering in SQL guarantees both strict isolation and accurate top-k results.
+- **Alternatives considered:** Filtering retrieved chunks in Python after running vector search.
+- **Tradeoff:** Filtered HNSW queries scan slightly more graph candidates when many documents are private to other users; for multi-tenant enterprise scale, tenant partitioning or iterative pgvector scans (`hnsw.iterative_scan`) can be enabled in Postgres.
+
+
 
 
