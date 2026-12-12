@@ -2,14 +2,24 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from app.core.config import Settings
-from app.llm.base import LLMClient, Message
+from app.core.errors import AppError
+from app.llm.base import LLMClient, LLMUnavailableError, Message
+from app.llm.embeddings import Embedder, EmbedderError
+from app.models.user import User
 from app.schemas.qa import AnswerResult, CitationItem, LLMAnswerPayload
-from app.services.retrieval_service import RetrievedChunk
+from app.services.reranker_service import Reranker
+from app.services.retrieval_service import (
+    RetrievedChunk,
+    retrieve_chunks_with_candidates,
+)
 
 _PROMPT_PATH = Path(__file__).resolve().parent.parent / "llm" / "prompts" / "rag_answer.md"
 ABSTAIN_MESSAGE = "I could not find an answer to that question in the accessible documents."
 _SNIPPET_MAX_CHARS = 240
+_MAX_CLOSEST_SOURCES = 3
 
 
 @lru_cache
@@ -33,6 +43,18 @@ def _make_snippet(content: str) -> str:
     return compact[: _SNIPPET_MAX_CHARS - 3].rstrip() + "..."
 
 
+def _chunk_to_citation(index: int, chunk: RetrievedChunk) -> CitationItem:
+    return CitationItem(
+        index=index,
+        chunk_id=chunk.chunk_id,
+        document_id=chunk.document_id,
+        document_title=chunk.document_title,
+        page_number=chunk.page_number,
+        snippet=_make_snippet(chunk.content),
+        score=round(chunk.score, 4),
+    )
+
+
 def _build_verified_citations(
     used_sources: list[int],
     chunks: list[RetrievedChunk],
@@ -43,19 +65,15 @@ def _build_verified_citations(
         if idx in seen or idx < 1 or idx > len(chunks):
             continue
         seen.add(idx)
-        chunk = chunks[idx - 1]
-        citations.append(
-            CitationItem(
-                index=idx,
-                chunk_id=chunk.chunk_id,
-                document_id=chunk.document_id,
-                document_title=chunk.document_title,
-                page_number=chunk.page_number,
-                snippet=_make_snippet(chunk.content),
-                score=round(chunk.score, 4),
-            )
-        )
+        citations.append(_chunk_to_citation(idx, chunks[idx - 1]))
     return citations
+
+
+def _build_closest_citations(chunks: list[RetrievedChunk]) -> list[CitationItem]:
+    return [
+        _chunk_to_citation(idx, chunk)
+        for idx, chunk in enumerate(chunks[:_MAX_CLOSEST_SOURCES], start=1)
+    ]
 
 
 def generate_grounded_answer(
@@ -65,13 +83,17 @@ def generate_grounded_answer(
     llm_client: LLMClient,
     settings: Settings,
     history: list[Message] | None = None,
+    closest_chunks: list[RetrievedChunk] | None = None,
 ) -> AnswerResult:
     """Generate a cited answer strictly from retrieved chunks using structured LLM output."""
     start = time.perf_counter()
+    fallback_candidates = closest_chunks if closest_chunks is not None else chunks
+
     if not chunks:
         return AnswerResult(
             answer=ABSTAIN_MESSAGE,
             citations=[],
+            closest_sources=_build_closest_citations(fallback_candidates),
             can_answer=False,
             abstained=True,
             latency_ms=round((time.perf_counter() - start) * 1000),
@@ -101,16 +123,74 @@ def generate_grounded_answer(
         return AnswerResult(
             answer=payload.answer.strip() or ABSTAIN_MESSAGE,
             citations=[],
+            closest_sources=_build_closest_citations(fallback_candidates),
             can_answer=False,
             abstained=True,
             latency_ms=latency_ms,
         )
 
     citations = _build_verified_citations(payload.used_sources, chunks)
+    if not citations:
+        # Never return an ungrounded claim without at least one verified source citation.
+        return AnswerResult(
+            answer=ABSTAIN_MESSAGE,
+            citations=[],
+            closest_sources=_build_closest_citations(fallback_candidates),
+            can_answer=False,
+            abstained=True,
+            latency_ms=latency_ms,
+        )
+
     return AnswerResult(
         answer=payload.answer.strip(),
         citations=citations,
+        closest_sources=[],
         can_answer=True,
         abstained=False,
         latency_ms=latency_ms,
     )
+
+
+def answer_question(
+    *,
+    db: Session,
+    question: str,
+    current_user: User,
+    embedder: Embedder,
+    llm_client: LLMClient,
+    settings: Settings,
+    history: list[Message] | None = None,
+    reranker: Reranker | None = None,
+) -> AnswerResult:
+    """Retrieve accessible chunks and generate a grounded answer or abstain safely."""
+    try:
+        outcome = retrieve_chunks_with_candidates(
+            db,
+            query=question,
+            current_user=current_user,
+            embedder=embedder,
+            settings=settings,
+            reranker=reranker,
+        )
+    except EmbedderError as exc:
+        raise AppError(
+            status_code=503,
+            code="AI_UNAVAILABLE",
+            message="The AI retrieval service is temporarily unavailable.",
+        ) from exc
+
+    try:
+        return generate_grounded_answer(
+            question=question,
+            chunks=outcome.relevant_chunks,
+            closest_chunks=outcome.closest_chunks,
+            llm_client=llm_client,
+            settings=settings,
+            history=history,
+        )
+    except LLMUnavailableError as exc:
+        raise AppError(
+            status_code=503,
+            code="AI_UNAVAILABLE",
+            message="The AI answer service is temporarily unavailable.",
+        ) from exc

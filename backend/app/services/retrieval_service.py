@@ -24,6 +24,12 @@ class RetrievedChunk:
     rank: int
 
 
+@dataclass(frozen=True)
+class RetrievalOutcome:
+    relevant_chunks: list[RetrievedChunk]
+    closest_chunks: list[RetrievedChunk]
+
+
 def build_document_access_filter(current_user: User) -> ColumnElement[bool]:
     """Build SQL filter restricting retrieval to ready documents the user may read."""
     ready_filter = Document.status == DocumentStatus.READY.value
@@ -114,3 +120,43 @@ def retrieve_chunks(
         chunks=candidates,
         top_k=settings.top_k,
     )
+
+
+def retrieve_chunks_with_candidates(
+    db: Session,
+    *,
+    query: str,
+    current_user: User,
+    embedder: Embedder,
+    settings: Settings,
+    reranker: Reranker | None = None,
+    min_relevance: float | None = None,
+) -> RetrievalOutcome:
+    """Return chunks meeting min_relevance plus closest candidates for abstention UI."""
+    cleaned_query = query.strip()
+    if not cleaned_query:
+        return RetrievalOutcome(relevant_chunks=[], closest_chunks=[])
+
+    vectors = embedder.embed_texts(
+        [cleaned_query],
+        timeout_s=settings.embedding_timeout_seconds,
+    )
+    if not vectors:
+        return RetrievalOutcome(relevant_chunks=[], closest_chunks=[])
+
+    all_candidates = retrieve_vector_chunks(
+        db,
+        query_embedding=vectors[0],
+        current_user=current_user,
+        top_k=settings.top_k,
+        min_relevance=None,
+    )
+    active_reranker = reranker if reranker is not None else NoOpReranker()
+    ranked_candidates = active_reranker.rerank(
+        query=cleaned_query,
+        chunks=all_candidates,
+        top_k=settings.top_k,
+    )
+    threshold = settings.min_relevance if min_relevance is None else min_relevance
+    relevant = [chunk for chunk in ranked_candidates if chunk.score >= threshold]
+    return RetrievalOutcome(relevant_chunks=relevant, closest_chunks=ranked_candidates)

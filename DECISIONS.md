@@ -82,6 +82,13 @@
 - **Alternatives considered:** Parsing free-form markdown citations from raw LLM text or letting the LLM emit document titles/snippets directly.
 - **Tradeoff:** Requires the LLM to return valid JSON, which Groq's `response_format: {"type": "json_object"}` and our 1-retry fallback handle reliably.
 
+## 14. Two-Stage Abstention & Closest-Sources Fallback
+- **Decision:** Abstain (`abstained=True, can_answer=False`) in three cases: (1) zero retrieved chunks meet `MIN_RELEVANCE` (short-circuiting before calling the LLM), (2) the LLM returns `can_answer=false`, or (3) the LLM returns `can_answer=true` with zero valid `used_sources` indices. Always attach up to 3 `closest_sources` when abstaining, and return `503 AI_UNAVAILABLE` if the LLM or embedder fails.
+- **Why:** Short-circuiting low-relevance queries saves LLM tokens and stops the model from hallucinating on unrelated passages; requiring at least one valid citation prevents uncited guesses; and showing `closest_sources` lets users inspect what documents were checked.
+- **Alternatives considered:** Passing every retrieved chunk to the LLM regardless of score, or returning a raw `500` on AI outages.
+- **Tradeoff:** If `MIN_RELEVANCE` is tuned too aggressively, legitimate paraphrases might be filtered out; Slice 9–10 evaluations calibrate this threshold using real data.
+
+
 
 
 

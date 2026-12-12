@@ -28,6 +28,7 @@ class AnswerResult(BaseModel):
 
     answer: str
     citations: list[CitationItem]
+    closest_sources: list[CitationItem] = Field(default_factory=list)
     can_answer: bool
     abstained: bool
     latency_ms: int
