@@ -1,7 +1,7 @@
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -10,6 +10,8 @@ from app.models.chunk import Chunk
 from app.models.document import Document, DocumentStatus, DocumentVisibility
 from app.models.user import User, UserRole
 from app.services.reranker_service import NoOpReranker, Reranker
+
+RRF_K = 60
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,8 @@ class RetrievedChunk:
     content: str
     score: float
     rank: int
+    vector_score: float | None = None
+    keyword_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -79,47 +83,110 @@ def retrieve_vector_chunks(
                 content=chunk.content,
                 score=similarity,
                 rank=len(results) + 1,
+                vector_score=similarity,
             )
         )
     return results
 
 
-def retrieve_chunks(
+def retrieve_keyword_chunks(
     db: Session,
     *,
     query: str,
     current_user: User,
-    embedder: Embedder,
-    settings: Settings,
-    reranker: Reranker | None = None,
-    min_relevance: float | None = None,
+    top_n: int,
 ) -> list[RetrievedChunk]:
-    """Embed a user query and retrieve accessible top-k chunks."""
+    """Retrieve top-N chunks via PostgreSQL full-text search with SQL-level access filtering."""
     cleaned_query = query.strip()
-    if not cleaned_query:
+    if not cleaned_query or top_n <= 0:
         return []
 
-    vectors = embedder.embed_texts(
-        [cleaned_query],
-        timeout_s=settings.embedding_timeout_seconds,
+    ts_query = func.plainto_tsquery("english", cleaned_query)
+    rank_expr = func.ts_rank_cd(Chunk.tsv, ts_query)
+    stmt = (
+        select(Chunk, Document.title, rank_expr.label("kw_score"))
+        .join(Document, Chunk.document_id == Document.id)
+        .where(build_document_access_filter(current_user), Chunk.tsv.op("@@")(ts_query))
+        .order_by(rank_expr.desc())
+        .limit(top_n)
     )
-    if not vectors:
+
+    rows = db.execute(stmt).all()
+    results: list[RetrievedChunk] = []
+    for chunk, doc_title, kw_score in rows:
+        score_val = float(kw_score)
+        results.append(
+            RetrievedChunk(
+                chunk_id=chunk.id,
+                document_id=chunk.document_id,
+                document_title=doc_title,
+                page_number=chunk.page_number,
+                chunk_index=chunk.chunk_index,
+                content=chunk.content,
+                score=score_val,
+                rank=len(results) + 1,
+                keyword_score=score_val,
+            )
+        )
+    return results
+
+
+def fuse_rrf(
+    vector_chunks: list[RetrievedChunk],
+    keyword_chunks: list[RetrievedChunk],
+    *,
+    top_k: int,
+    rrf_k: int = RRF_K,
+) -> list[RetrievedChunk]:
+    """Merge ranked vector and keyword results using Reciprocal Rank Fusion."""
+    if top_k <= 0:
         return []
 
-    threshold = settings.min_relevance if min_relevance is None else min_relevance
-    candidates = retrieve_vector_chunks(
-        db,
-        query_embedding=vectors[0],
-        current_user=current_user,
-        top_k=settings.top_k,
-        min_relevance=threshold,
-    )
-    active_reranker = reranker if reranker is not None else NoOpReranker()
-    return active_reranker.rerank(
-        query=cleaned_query,
-        chunks=candidates,
-        top_k=settings.top_k,
-    )
+    rrf_scores: dict[uuid.UUID, float] = {}
+    by_id: dict[uuid.UUID, RetrievedChunk] = {}
+    vec_scores: dict[uuid.UUID, float] = {}
+    kw_scores: dict[uuid.UUID, float] = {}
+
+    for item in vector_chunks:
+        rrf_scores[item.chunk_id] = rrf_scores.get(item.chunk_id, 0.0) + 1.0 / (rrf_k + item.rank)
+        by_id[item.chunk_id] = item
+        if item.vector_score is not None:
+            vec_scores[item.chunk_id] = item.vector_score
+
+    for item in keyword_chunks:
+        rrf_scores[item.chunk_id] = rrf_scores.get(item.chunk_id, 0.0) + 1.0 / (rrf_k + item.rank)
+        by_id.setdefault(item.chunk_id, item)
+        if item.keyword_score is not None:
+            kw_scores[item.chunk_id] = item.keyword_score
+
+    ordered_ids = sorted(
+        by_id.keys(),
+        key=lambda cid: (
+            -rrf_scores[cid],
+            -(vec_scores.get(cid, -1.0)),
+            by_id[cid].chunk_index,
+            str(cid),
+        ),
+    )[:top_k]
+
+    return [
+        replace(
+            by_id[cid],
+            score=rrf_scores[cid],
+            rank=idx,
+            vector_score=vec_scores.get(cid),
+            keyword_score=kw_scores.get(cid),
+        )
+        for idx, cid in enumerate(ordered_ids, start=1)
+    ]
+
+
+def _passes_relevance(chunk: RetrievedChunk, *, threshold: float, mode: str) -> bool:
+    if mode == "hybrid":
+        vec_ok = chunk.vector_score is not None and chunk.vector_score >= threshold
+        kw_ok = chunk.keyword_score is not None and chunk.keyword_score > 0.0
+        return vec_ok or kw_ok
+    return chunk.score >= threshold
 
 
 def retrieve_chunks_with_candidates(
@@ -132,7 +199,7 @@ def retrieve_chunks_with_candidates(
     reranker: Reranker | None = None,
     min_relevance: float | None = None,
 ) -> RetrievalOutcome:
-    """Return chunks meeting min_relevance plus closest candidates for abstention UI."""
+    """Retrieve accessible chunks (vector or hybrid RRF) plus closest candidates."""
     cleaned_query = query.strip()
     if not cleaned_query:
         return RetrievalOutcome(relevant_chunks=[], closest_chunks=[])
@@ -144,13 +211,31 @@ def retrieve_chunks_with_candidates(
     if not vectors:
         return RetrievalOutcome(relevant_chunks=[], closest_chunks=[])
 
-    all_candidates = retrieve_vector_chunks(
-        db,
-        query_embedding=vectors[0],
-        current_user=current_user,
-        top_k=settings.top_k,
-        min_relevance=None,
-    )
+    mode = settings.retrieval_mode.lower()
+    if mode == "hybrid":
+        vector_hits = retrieve_vector_chunks(
+            db,
+            query_embedding=vectors[0],
+            current_user=current_user,
+            top_k=settings.top_n,
+            min_relevance=None,
+        )
+        keyword_hits = retrieve_keyword_chunks(
+            db,
+            query=cleaned_query,
+            current_user=current_user,
+            top_n=settings.top_n,
+        )
+        all_candidates = fuse_rrf(vector_hits, keyword_hits, top_k=settings.top_k)
+    else:
+        all_candidates = retrieve_vector_chunks(
+            db,
+            query_embedding=vectors[0],
+            current_user=current_user,
+            top_k=settings.top_k,
+            min_relevance=None,
+        )
+
     active_reranker = reranker if reranker is not None else NoOpReranker()
     ranked_candidates = active_reranker.rerank(
         query=cleaned_query,
@@ -158,5 +243,31 @@ def retrieve_chunks_with_candidates(
         top_k=settings.top_k,
     )
     threshold = settings.min_relevance if min_relevance is None else min_relevance
-    relevant = [chunk for chunk in ranked_candidates if chunk.score >= threshold]
+    relevant = [
+        chunk
+        for chunk in ranked_candidates
+        if _passes_relevance(chunk, threshold=threshold, mode=mode)
+    ]
     return RetrievalOutcome(relevant_chunks=relevant, closest_chunks=ranked_candidates)
+
+
+def retrieve_chunks(
+    db: Session,
+    *,
+    query: str,
+    current_user: User,
+    embedder: Embedder,
+    settings: Settings,
+    reranker: Reranker | None = None,
+    min_relevance: float | None = None,
+) -> list[RetrievedChunk]:
+    """Embed a user query and retrieve accessible top-k chunks passing relevance."""
+    return retrieve_chunks_with_candidates(
+        db,
+        query=query,
+        current_user=current_user,
+        embedder=embedder,
+        settings=settings,
+        reranker=reranker,
+        min_relevance=min_relevance,
+    ).relevant_chunks

@@ -88,6 +88,13 @@
 - **Alternatives considered:** Passing every retrieved chunk to the LLM regardless of score, or returning a raw `500` on AI outages.
 - **Tradeoff:** If `MIN_RELEVANCE` is tuned too aggressively, legitimate paraphrases might be filtered out; Slice 9–10 evaluations calibrate this threshold using real data.
 
+## 15. Hybrid Search (`vector` + Postgres `tsvector` + Reciprocal Rank Fusion)
+- **Decision:** Combine top-N cosine vector hits and top-N PostgreSQL full-text search hits (`plainto_tsquery` + `ts_rank_cd` on `chunks.tsv`) using Reciprocal Rank Fusion (`k=60`), controlled by `RETRIEVAL_MODE=vector|hybrid`. In hybrid mode, a chunk passes the relevance gate if either its vector similarity meets `MIN_RELEVANCE` or it matched `plainto_tsquery` (`keyword_score > 0`).
+- **Why:** Vector search captures synonyms and paraphrases, while keyword search catches exact error codes, IDs, and product names (`ERR-5042`). RRF merges two incompatible score scales (`cosine similarity` vs `ts_rank_cd`) using ranks alone (`1 / (60 + rank)`), and preserving `vector_score` / `keyword_score` ensures RRF scores (`~0.03`) aren't wrongly rejected by `MIN_RELEVANCE` (`0.35`).
+- **Alternatives considered:** Weighted linear score normalization (`alpha * vec + (1 - alpha) * kw`), or an external BM25 engine like Elasticsearch.
+- **Tradeoff:** PostgreSQL `plainto_tsquery` is slightly less tunable than BM25 length parameters, but runs inside the same ACID database and shares the exact same SQL access filter with zero extra infrastructure.
+
+
 
 
 

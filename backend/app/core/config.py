@@ -77,6 +77,10 @@ def validate_startup_settings(settings: Settings) -> None:
         raise RuntimeError("EMBEDDING_DIMENSION must be positive.")
     if settings.embedding_batch_size <= 0:
         raise RuntimeError("EMBEDDING_BATCH_SIZE must be positive.")
+    if settings.retrieval_mode.lower() not in {"vector", "hybrid"}:
+        raise RuntimeError("RETRIEVAL_MODE must be 'vector' or 'hybrid'.")
+    if settings.top_k <= 0 or settings.top_n < settings.top_k:
+        raise RuntimeError("TOP_K must be positive and TOP_N must be >= TOP_K.")
 
     if settings.app_env.lower() == "production":
         if settings.debug:
