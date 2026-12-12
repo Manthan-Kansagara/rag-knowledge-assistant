@@ -94,6 +94,13 @@
 - **Alternatives considered:** Weighted linear score normalization (`alpha * vec + (1 - alpha) * kw`), or an external BM25 engine like Elasticsearch.
 - **Tradeoff:** PostgreSQL `plainto_tsquery` is slightly less tunable than BM25 length parameters, but runs inside the same ACID database and shares the exact same SQL access filter with zero extra infrastructure.
 
+## 16. Follow-Up Query Context & Atomic Conversation Turns
+- **Decision:** Pass a bounded window of the last `6` messages (`3` turns) into `LLMClient`, augment retrieval queries for follow-up turns by combining the prior user question with the current question (`_build_retrieval_query`), and commit both the user and assistant `Message` rows only after `answer_question` succeeds.
+- **Why:** Combining the previous user question with a short follow-up like *"What about hotels?"* rescues topic context during retrieval with zero extra LLM latency or cost, while committing after `answer_question` guarantees a `503 AI_UNAVAILABLE` error never leaves orphaned unanswered turns.
+- **Alternatives considered:** An extra LLM call to rewrite every follow-up query, or saving the user message before calling the LLM.
+- **Tradeoff:** Appending the previous user turn works cleanly for direct 1-step follow-ups, whereas radical topic switches inside the same conversation may blend keywords from the prior turn; users can start a fresh conversation for unrelated topics.
+
+
 
 
 

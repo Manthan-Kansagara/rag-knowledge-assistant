@@ -159,6 +159,7 @@ def answer_question(
     embedder: Embedder,
     llm_client: LLMClient,
     settings: Settings,
+    retrieval_query: str | None = None,
     history: list[Message] | None = None,
     reranker: Reranker | None = None,
 ) -> AnswerResult:
@@ -166,7 +167,7 @@ def answer_question(
     try:
         outcome = retrieve_chunks_with_candidates(
             db,
-            query=question,
+            query=retrieval_query if retrieval_query is not None else question,
             current_user=current_user,
             embedder=embedder,
             settings=settings,
