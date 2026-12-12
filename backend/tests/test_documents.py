@@ -2,10 +2,11 @@ import uuid
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models.chunk import EMBEDDING_DIMENSION, Chunk
+from app.models.chunk import Chunk
 from app.models.document import Document
 from app.models.user import User
 
@@ -288,20 +289,9 @@ def test_delete_document_removes_db_row_chunks_and_file(
     stored_path = Path(test_settings.upload_dir) / doc.stored_filename
     assert stored_path.exists()
 
-    chunk = Chunk(
-        document_id=doc.id,
-        chunk_index=0,
-        content="Chunkable text",
-        page_number=1,
-        char_start=0,
-        char_end=14,
-        embedding=[0.01] * EMBEDDING_DIMENSION,
-        embedding_model="text-embedding-3-small",
-        token_estimate=3,
-    )
-    db_session.add(chunk)
-    db_session.commit()
-    chunk_id = chunk.id
+    ingested_chunk = db_session.scalar(select(Chunk).where(Chunk.document_id == doc.id))
+    assert ingested_chunk is not None
+    chunk_id = ingested_chunk.id
 
     del_resp = client.delete(f"/api/v1/documents/{doc_id}", headers=user_auth_headers)
     assert del_resp.status_code == 204

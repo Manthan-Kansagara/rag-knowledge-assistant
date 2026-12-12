@@ -1,18 +1,21 @@
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_embedder, get_session_factory
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
+from app.llm.embeddings import Embedder
 from app.models.document import DocumentVisibility
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.document import DocumentResponse, DocumentVisibilityUpdate
 from app.services import document_service
+from app.services.ingestion_service import ingest_document
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -23,22 +26,34 @@ router = APIRouter(prefix="/documents", tags=["documents"])
     status_code=status.HTTP_202_ACCEPTED,
 )
 def upload_document(
+    background_tasks: BackgroundTasks,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    embedder: Annotated[Embedder, Depends(get_embedder)],
+    session_factory: Annotated[Callable[[], Session], Depends(get_session_factory)],
     file: Annotated[UploadFile, File(...)],
     visibility: Annotated[DocumentVisibility, Form()] = DocumentVisibility.PRIVATE,
     title: Annotated[str | None, Form()] = None,
 ) -> DocumentResponse:
-    """Upload a document for knowledge indexing."""
+    """Upload a document and schedule background parsing, chunking, and embedding."""
+    upload_dir = Path(settings.upload_dir)
     document = document_service.create_document_upload(
         db=db,
         current_user=current_user,
         file=file,
         visibility=visibility,
         title=title,
-        upload_dir=Path(settings.upload_dir),
+        upload_dir=upload_dir,
         max_upload_bytes=settings.max_upload_bytes,
+    )
+    background_tasks.add_task(
+        ingest_document,
+        document_id=document.id,
+        upload_dir=upload_dir,
+        settings=settings,
+        embedder=embedder,
+        session_factory=session_factory,
     )
     return DocumentResponse.model_validate(document)
 

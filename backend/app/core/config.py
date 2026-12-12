@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     embedding_base_url: str = "https://api.openai.com/v1"
     embedding_api_key: str = ""
     embedding_timeout_seconds: float = 30.0
+    embedding_batch_size: int = 64
 
     upload_dir: str = "./uploads"
     max_upload_bytes: int = 10 * 1024 * 1024
@@ -74,6 +75,8 @@ def validate_startup_settings(settings: Settings) -> None:
         raise RuntimeError("JWT_SECRET must be set and non-empty.")
     if settings.embedding_dimension <= 0:
         raise RuntimeError("EMBEDDING_DIMENSION must be positive.")
+    if settings.embedding_batch_size <= 0:
+        raise RuntimeError("EMBEDDING_BATCH_SIZE must be positive.")
 
     if settings.app_env.lower() == "production":
         if settings.debug:

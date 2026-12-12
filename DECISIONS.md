@@ -64,4 +64,11 @@
 - **Alternatives considered:** Heavy OCR/layout engines (`unstructured`, `pymupdf`) or adding `tiktoken` just for chunk sizing.
 - **Tradeoff:** `pypdf` cannot extract text from image-only scanned PDFs (those fail safely with a clear error message), and 4 chars/token is an approximation rather than an exact BPE token count.
 
+## 11. `Embedder` Protocol (`httpx`) & `BackgroundTasks` Ingestion
+- **Decision:** Put embeddings behind an `Embedder` protocol in `app/llm/embeddings.py`, implement `OpenAIEmbedder` directly over `httpx` with bounded retries (max 2), and run ingestion inside FastAPI `BackgroundTasks` using its own independent DB session (`get_session_factory`).
+- **Why:** Reusing `httpx` avoids adding another SDK dependency while keeping timeouts, retries, and provider swapping isolated to `app/llm/`. Opening a fresh session in `ingest_document` avoids using a closed request-scoped session after `202 Accepted` returns.
+- **Alternatives considered:** Installing the `openai` SDK or setting up a separate Celery/Redis worker queue immediately.
+- **Tradeoff:** FastAPI `BackgroundTasks` run inside the API process, so if the server restarts mid-upload an in-flight job is lost (unlike Redis/Celery). That is an explicit Phase 1 tradeoff; moving `ingest_document` to a worker queue later requires changing only how the task is enqueued.
+
+
 

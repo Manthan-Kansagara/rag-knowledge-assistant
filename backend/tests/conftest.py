@@ -1,5 +1,6 @@
+import hashlib
 import os
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,17 +9,59 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import app.models  # noqa: F401
 from app.api.auth import auth_rate_limiter, refresh_rate_limiter
-from app.core.config import Settings
+from app.api.deps import get_embedder, get_session_factory
+from app.core.config import Settings, get_settings
 from app.core.security import create_access_token, hash_password
 from app.db.base import Base
 from app.db.session import get_db
+from app.llm.embeddings import EmbedderError
 from app.main import create_app
+from app.models.chunk import EMBEDDING_DIMENSION
 from app.models.user import User, UserRole
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
     "postgresql+psycopg://postgres:postgres@localhost:5435/rag_assistant_test",
 )
+
+
+class FakeEmbedder:
+    """Deterministic in-memory embedder used in automated tests (no network calls)."""
+
+    def __init__(
+        self,
+        *,
+        model_name: str = "text-embedding-3-small",
+        dimension: int = EMBEDDING_DIMENSION,
+        fail_with: str | None = None,
+    ) -> None:
+        self._model_name = model_name
+        self._dimension = dimension
+        self.fail_with = fail_with
+        self.calls: list[list[str]] = []
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def dimension(self) -> int:
+        return self._dimension
+
+    def embed_texts(self, texts: list[str], *, timeout_s: float = 30.0) -> list[list[float]]:
+        _ = timeout_s
+        self.calls.append(list(texts))
+        if self.fail_with is not None:
+            raise EmbedderError(self.fail_with)
+        return [self._vector_for(text) for text in texts]
+
+    def _vector_for(self, text: str) -> list[float]:
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+        vec = [0.0] * self._dimension
+        for idx in range(8):
+            vec[idx] = (digest[idx] + 1) / 256.0
+        norm = sum(v * v for v in vec) ** 0.5
+        return [v / norm for v in vec]
 
 
 @pytest.fixture(scope="session")
@@ -78,7 +121,16 @@ def db_session(test_engine: Engine) -> Generator[Session, None, None]:
 
 
 @pytest.fixture
-def client(db_session: Session, test_settings: Settings) -> Generator[TestClient, None, None]:
+def fake_embedder() -> FakeEmbedder:
+    return FakeEmbedder()
+
+
+@pytest.fixture
+def client(
+    db_session: Session,
+    test_settings: Settings,
+    fake_embedder: FakeEmbedder,
+) -> Generator[TestClient, None, None]:
     app = create_app(settings=test_settings)
 
     def override_get_db() -> Generator[Session, None, None]:
@@ -87,10 +139,23 @@ def client(db_session: Session, test_settings: Settings) -> Generator[TestClient
     def override_get_settings() -> Settings:
         return test_settings
 
-    from app.core.config import get_settings
+    def override_get_embedder() -> FakeEmbedder:
+        return fake_embedder
+
+    def override_get_session_factory() -> Callable[[], Session]:
+        # BackgroundTasks run in-process during TestClient requests and share the test connection.
+        return sessionmaker(
+            bind=db_session.connection(),
+            autocommit=False,
+            autoflush=False,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        )
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_settings] = override_get_settings
+    app.dependency_overrides[get_embedder] = override_get_embedder
+    app.dependency_overrides[get_session_factory] = override_get_session_factory
     with TestClient(app) as test_client:
         yield test_client
 

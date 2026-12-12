@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -8,7 +9,8 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.security import decode_access_token
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
+from app.llm.embeddings import Embedder, OpenAIEmbedder
 from app.models.user import User, UserRole
 from app.services.auth_service import get_user_by_id
 
@@ -79,3 +81,18 @@ def require_admin(
             message="Admin privileges are required.",
         )
     return current_user
+
+
+def get_session_factory() -> Callable[[], Session]:
+    """Return a factory creating independent DB sessions for background tasks."""
+    return SessionLocal
+
+
+def get_embedder(settings: Annotated[Settings, Depends(get_settings)]) -> Embedder:
+    """Build the configured text embedding provider."""
+    return OpenAIEmbedder(
+        base_url=settings.embedding_base_url,
+        api_key=settings.embedding_api_key,
+        model=settings.embedding_model,
+        dimension=settings.embedding_dimension,
+    )
