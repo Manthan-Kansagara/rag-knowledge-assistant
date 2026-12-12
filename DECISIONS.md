@@ -51,3 +51,10 @@
   - `feedback(message_id)` + unique `(message_id, user_id)`: Fast feedback lookup while enforcing one rating per user per message.
 - **Alternatives considered:** Indexing only primary keys initially.
 - **Tradeoff:** Minor write overhead in exchange for fast filtered queries and joins.
+
+## 9. Safe File Uploads & Duplicate Detection (`409 Conflict`)
+- **Decision:** Save uploads under server-generated UUID filenames (`uuid4().hex.<ext>`) inside `UPLOAD_DIR`, validate extension + MIME type + file signature/UTF-8 content while streaming up to `MAX_UPLOAD_BYTES` (10 MB), and reject duplicate `(owner_id, file_hash)` uploads with `409 DUPLICATE_DOCUMENT`.
+- **Why:** Never trusting client filenames prevents path traversal and file overwrites; streaming with a byte cap stops oversized files from exhausting RAM; skipping duplicates avoids paying twice to embed identical files.
+- **Alternatives considered:** Overwriting/replacing an existing document on re-upload, or allowing arbitrary MIME types.
+- **Tradeoff:** To re-index a modified file with the same name, a user deletes the old document first or uploads the updated version (which gets a new SHA-256 hash and succeeds).
+

@@ -22,7 +22,8 @@ TEST_DATABASE_URL = os.getenv(
 
 
 @pytest.fixture(scope="session")
-def test_settings() -> Settings:
+def test_settings(tmp_path_factory: pytest.TempPathFactory) -> Settings:
+    upload_dir = tmp_path_factory.mktemp("uploads")
     return Settings(
         app_env="test",
         debug=False,
@@ -30,6 +31,7 @@ def test_settings() -> Settings:
         jwt_secret="test-only-jwt-secret-minimum-32-bytes-long",
         jwt_algorithm="HS256",
         access_token_expire_minutes=30,
+        upload_dir=str(upload_dir),
     )
 
 
