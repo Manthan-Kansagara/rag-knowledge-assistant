@@ -58,3 +58,10 @@
 - **Alternatives considered:** Overwriting/replacing an existing document on re-upload, or allowing arbitrary MIME types.
 - **Tradeoff:** To re-index a modified file with the same name, a user deletes the old document first or uploads the updated version (which gets a new SHA-256 hash and succeeds).
 
+## 10. Document Parsing (`pypdf`, `python-docx`) & Recursive Chunking
+- **Decision:** Parse PDFs with `pypdf` (page by page), DOCX files with `python-docx` (paragraphs + tables), and TXT/MD via UTF-8 reading; split text recursively by paragraph, line, sentence, word, and character using `CHUNK_SIZE_TOKENS` and `CHUNK_OVERLAP_TOKENS` (4 chars/token estimate).
+- **Why:** `pypdf` and `python-docx` are pure-Python/lightweight libraries that run reliably in Docker and Windows without native C/Rust PDF bindings. Tracking character spans preserves exact `char_start`/`char_end` offsets and `page_number` for citations, and making chunk size/overlap configurable lets Slice 9–10 evaluations compare settings cleanly.
+- **Alternatives considered:** Heavy OCR/layout engines (`unstructured`, `pymupdf`) or adding `tiktoken` just for chunk sizing.
+- **Tradeoff:** `pypdf` cannot extract text from image-only scanned PDFs (those fail safely with a clear error message), and 4 chars/token is an approximation rather than an exact BPE token count.
+
+
