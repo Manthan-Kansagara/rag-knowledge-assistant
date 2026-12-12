@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import app.models  # noqa: F401
 from app.api.auth import auth_rate_limiter, refresh_rate_limiter
+from app.api.conversations import ask_rate_limiter
 from app.api.deps import get_embedder, get_llm_client, get_session_factory
+from app.api.documents import upload_rate_limiter
 from app.core.config import Settings, get_settings
 from app.core.security import create_access_token, hash_password
 from app.db.base import Base
@@ -146,11 +148,11 @@ def test_engine() -> Generator[Engine, None, None]:
 
 @pytest.fixture(autouse=True)
 def reset_rate_limiters() -> Generator[None, None, None]:
-    auth_rate_limiter.reset()
-    refresh_rate_limiter.reset()
+    for limiter in (auth_rate_limiter, refresh_rate_limiter, ask_rate_limiter, upload_rate_limiter):
+        limiter.reset()
     yield
-    auth_rate_limiter.reset()
-    refresh_rate_limiter.reset()
+    for limiter in (auth_rate_limiter, refresh_rate_limiter, ask_rate_limiter, upload_rate_limiter):
+        limiter.reset()
 
 
 @pytest.fixture

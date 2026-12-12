@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_embedder, get_llm_client
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import get_db
 from app.llm.base import LLMClient
 from app.llm.embeddings import Embedder
@@ -23,6 +24,19 @@ from app.schemas.conversation import (
 from app.services import conversation_service
 
 router = APIRouter(tags=["conversations"])
+
+_initial_settings = get_settings()
+ask_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=_initial_settings.ask_rate_limit_max_requests,
+    window_seconds=_initial_settings.ask_rate_limit_window_seconds,
+)
+
+
+def enforce_ask_rate_limit(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> None:
+    """Rate-limit question answering requests per authenticated user."""
+    ask_rate_limiter.check(f"ask:{current_user.id}")
 
 
 @router.post(
@@ -89,6 +103,7 @@ def get_conversation(
     "/conversations/{conversation_id}/messages",
     response_model=AskQuestionResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_ask_rate_limit)],
 )
 def ask_question(
     conversation_id: uuid.UUID,

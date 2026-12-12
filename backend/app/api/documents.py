@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_embedder, get_session_factory
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import get_db
 from app.llm.embeddings import Embedder
 from app.models.document import DocumentVisibility
@@ -19,11 +20,25 @@ from app.services.ingestion_service import ingest_document
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
+_initial_settings = get_settings()
+upload_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=_initial_settings.upload_rate_limit_max_requests,
+    window_seconds=_initial_settings.upload_rate_limit_window_seconds,
+)
+
+
+def enforce_upload_rate_limit(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> None:
+    """Rate-limit document uploads per authenticated user."""
+    upload_rate_limiter.check(f"upload:{current_user.id}")
+
 
 @router.post(
     "",
     response_model=DocumentResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(enforce_upload_rate_limit)],
 )
 def upload_document(
     background_tasks: BackgroundTasks,

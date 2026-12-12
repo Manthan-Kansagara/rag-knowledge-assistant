@@ -50,7 +50,7 @@ def _set_refresh_cookie(response: Response, raw_token: str, settings: Settings) 
         value=raw_token,
         httponly=True,
         secure=settings.effective_cookie_secure,
-        samesite="lax",
+        samesite=settings.effective_cookie_samesite,
         path="/api/v1/auth",
         max_age=settings.refresh_token_expire_days * 24 * 60 * 60,
     )
@@ -62,7 +62,7 @@ def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
         path="/api/v1/auth",
         httponly=True,
         secure=settings.effective_cookie_secure,
-        samesite="lax",
+        samesite=settings.effective_cookie_samesite,
     )
 
 

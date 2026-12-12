@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -25,6 +26,7 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
     refresh_cookie_name: str = "refresh_token"
     refresh_cookie_secure: bool | None = None
+    refresh_cookie_samesite: Literal["lax", "strict", "none"] | None = None
 
     llm_provider: str = "groq"
     llm_model: str = "openai/gpt-oss-20b"
@@ -53,6 +55,10 @@ class Settings(BaseSettings):
     auth_rate_limit_window_seconds: int = 60
     refresh_rate_limit_max_requests: int = 60
     refresh_rate_limit_window_seconds: int = 60
+    ask_rate_limit_max_requests: int = 20
+    ask_rate_limit_window_seconds: int = 60
+    upload_rate_limit_max_requests: int = 10
+    upload_rate_limit_window_seconds: int = 60
     max_request_body_bytes: int = 65536
     cors_origins: str = "http://localhost:5173"
 
@@ -65,6 +71,13 @@ class Settings(BaseSettings):
         if self.refresh_cookie_secure is not None:
             return self.refresh_cookie_secure
         return self.app_env.lower() == "production"
+
+    @property
+    def effective_cookie_samesite(self) -> Literal["lax", "strict", "none"]:
+        if self.refresh_cookie_samesite is not None:
+            return self.refresh_cookie_samesite
+        # Cross-origin deployments (for example Vercel -> Render over HTTPS) require SameSite=None.
+        return "none" if self.effective_cookie_secure else "lax"
 
 
 def validate_startup_settings(settings: Settings) -> None:
@@ -81,6 +94,19 @@ def validate_startup_settings(settings: Settings) -> None:
         raise RuntimeError("RETRIEVAL_MODE must be 'vector' or 'hybrid'.")
     if settings.top_k <= 0 or settings.top_n < settings.top_k:
         raise RuntimeError("TOP_K must be positive and TOP_N must be >= TOP_K.")
+    if (
+        settings.auth_rate_limit_max_requests <= 0
+        or settings.auth_rate_limit_window_seconds <= 0
+        or settings.refresh_rate_limit_max_requests <= 0
+        or settings.refresh_rate_limit_window_seconds <= 0
+        or settings.ask_rate_limit_max_requests <= 0
+        or settings.ask_rate_limit_window_seconds <= 0
+        or settings.upload_rate_limit_max_requests <= 0
+        or settings.upload_rate_limit_window_seconds <= 0
+    ):
+        raise RuntimeError("Rate limit counts and windows must be positive.")
+    if settings.effective_cookie_samesite == "none" and not settings.effective_cookie_secure:
+        raise RuntimeError("REFRESH_COOKIE_SAMESITE='none' requires REFRESH_COOKIE_SECURE=true.")
 
     if settings.app_env.lower() == "production":
         if settings.debug:
