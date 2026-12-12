@@ -4,20 +4,23 @@ from collections.abc import Callable, Generator
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.models  # noqa: F401
 from app.api.auth import auth_rate_limiter, refresh_rate_limiter
-from app.api.deps import get_embedder, get_session_factory
+from app.api.deps import get_embedder, get_llm_client, get_session_factory
 from app.core.config import Settings, get_settings
 from app.core.security import create_access_token, hash_password
 from app.db.base import Base
 from app.db.session import get_db
+from app.llm.base import LLMResult, LLMUnavailableError, Message
 from app.llm.embeddings import EmbedderError
 from app.main import create_app
 from app.models.chunk import EMBEDDING_DIMENSION
 from app.models.user import User, UserRole
+from app.schemas.qa import LLMAnswerPayload
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
@@ -62,6 +65,57 @@ class FakeEmbedder:
             vec[idx] = (digest[idx] + 1) / 256.0
         norm = sum(v * v for v in vec) ** 0.5
         return [v / norm for v in vec]
+
+
+class FakeLLMClient:
+    """Deterministic in-memory LLM client used in automated tests (no network calls)."""
+
+    def __init__(
+        self,
+        *,
+        canned_payload: LLMAnswerPayload | None = None,
+        fail_with: str | None = None,
+    ) -> None:
+        self.canned_payload = canned_payload or LLMAnswerPayload(
+            answer="Employees receive 20 paid vacation days per year [1].",
+            used_sources=[1],
+            can_answer=True,
+        )
+        self.fail_with = fail_with
+        self.calls: list[dict[str, object]] = []
+
+    def generate(
+        self,
+        *,
+        system: str,
+        messages: list[Message],
+        response_schema: type[BaseModel] | None = None,
+        timeout_s: float = 30,
+    ) -> LLMResult:
+        self.calls.append(
+            {
+                "system": system,
+                "messages": list(messages),
+                "response_schema": response_schema,
+                "timeout_s": timeout_s,
+            }
+        )
+        if self.fail_with is not None:
+            raise LLMUnavailableError(self.fail_with)
+        content = self.canned_payload.model_dump_json()
+        parsed = (
+            response_schema.model_validate(self.canned_payload.model_dump())
+            if response_schema is not None
+            else None
+        )
+        return LLMResult(
+            content=content,
+            model="fake-llm",
+            input_tokens=50,
+            output_tokens=20,
+            latency_ms=5.0,
+            parsed=parsed,
+        )
 
 
 @pytest.fixture(scope="session")
@@ -126,10 +180,16 @@ def fake_embedder() -> FakeEmbedder:
 
 
 @pytest.fixture
+def fake_llm_client() -> FakeLLMClient:
+    return FakeLLMClient()
+
+
+@pytest.fixture
 def client(
     db_session: Session,
     test_settings: Settings,
     fake_embedder: FakeEmbedder,
+    fake_llm_client: FakeLLMClient,
 ) -> Generator[TestClient, None, None]:
     app = create_app(settings=test_settings)
 
@@ -141,6 +201,9 @@ def client(
 
     def override_get_embedder() -> FakeEmbedder:
         return fake_embedder
+
+    def override_get_llm_client() -> FakeLLMClient:
+        return fake_llm_client
 
     def override_get_session_factory() -> Callable[[], Session]:
         # BackgroundTasks run in-process during TestClient requests and share the test connection.
@@ -155,6 +218,7 @@ def client(
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_settings] = override_get_settings
     app.dependency_overrides[get_embedder] = override_get_embedder
+    app.dependency_overrides[get_llm_client] = override_get_llm_client
     app.dependency_overrides[get_session_factory] = override_get_session_factory
     with TestClient(app) as test_client:
         yield test_client

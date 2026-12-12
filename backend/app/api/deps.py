@@ -10,7 +10,9 @@ from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.core.security import decode_access_token
 from app.db.session import SessionLocal, get_db
+from app.llm.base import LLMClient
 from app.llm.embeddings import Embedder, OpenAIEmbedder
+from app.llm.provider import OpenAICompatibleLLMClient
 from app.models.user import User, UserRole
 from app.services.auth_service import get_user_by_id
 
@@ -95,4 +97,13 @@ def get_embedder(settings: Annotated[Settings, Depends(get_settings)]) -> Embedd
         api_key=settings.embedding_api_key,
         model=settings.embedding_model,
         dimension=settings.embedding_dimension,
+    )
+
+
+def get_llm_client(settings: Annotated[Settings, Depends(get_settings)]) -> LLMClient:
+    """Build the configured chat completion LLM provider."""
+    return OpenAICompatibleLLMClient(
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
+        model=settings.llm_model,
     )

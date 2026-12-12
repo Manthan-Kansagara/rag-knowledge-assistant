@@ -76,6 +76,13 @@
 - **Alternatives considered:** Filtering retrieved chunks in Python after running vector search.
 - **Tradeoff:** Filtered HNSW queries scan slightly more graph candidates when many documents are private to other users; for multi-tenant enterprise scale, tenant partitioning or iterative pgvector scans (`hnsw.iterative_scan`) can be enabled in Postgres.
 
+## 13. Prompt-in-File, Structured JSON Output & Server-Verified Citations
+- **Decision:** Store the RAG system prompt in `app/llm/prompts/rag_answer.md` with a version comment, validate LLM responses against `LLMAnswerPayload` (`{answer, used_sources, can_answer}`), and construct `CitationItem` objects strictly from stored `RetrievedChunk` metadata after filtering `used_sources` to `1..len(chunks)`.
+- **Why:** Keeping prompts in Markdown files makes prompt edits easy to review in diffs; Pydantic validation catches malformed JSON (with 1 automatic retry); and building citations from stored Postgres metadata prevents the LLM from hallucinating fake document titles, page numbers, or snippets.
+- **Alternatives considered:** Parsing free-form markdown citations from raw LLM text or letting the LLM emit document titles/snippets directly.
+- **Tradeoff:** Requires the LLM to return valid JSON, which Groq's `response_format: {"type": "json_object"}` and our 1-retry fallback handle reliably.
+
+
 
 
 
