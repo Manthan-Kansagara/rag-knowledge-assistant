@@ -9,7 +9,12 @@ from app.core.errors import AppError
 from app.llm.base import LLMClient, LLMUnavailableError, Message
 from app.llm.embeddings import Embedder, EmbedderError
 from app.models.user import User
-from app.schemas.qa import AnswerResult, CitationItem, LLMAnswerPayload
+from app.schemas.qa import (
+    AnswerResult,
+    CitationItem,
+    KnowledgeSearchResponse,
+    LLMAnswerPayload,
+)
 from app.services.reranker_service import Reranker
 from app.services.retrieval_service import (
     RetrievedChunk,
@@ -195,3 +200,81 @@ def answer_question(
             code="AI_UNAVAILABLE",
             message="The AI answer service is temporarily unavailable.",
         ) from exc
+
+
+def search_shared_knowledge(
+    *,
+    db: Session,
+    query: str,
+    current_user: User,
+    embedder: Embedder,
+    llm_client: LLMClient,
+    settings: Settings,
+    top_k: int = 5,
+    include_answer: bool = True,
+    reranker: Reranker | None = None,
+) -> KnowledgeSearchResponse:
+    """Statelessly retrieve shared-KB passages and optionally synthesize a short grounded answer."""
+    start = time.perf_counter()
+    try:
+        outcome = retrieve_chunks_with_candidates(
+            db,
+            query=query,
+            current_user=current_user,
+            embedder=embedder,
+            settings=settings,
+            reranker=reranker,
+            shared_only=True,
+            top_k_override=top_k,
+        )
+    except EmbedderError as exc:
+        raise AppError(
+            status_code=503,
+            code="AI_UNAVAILABLE",
+            message="The AI retrieval service is temporarily unavailable.",
+        ) from exc
+
+    if not include_answer:
+        elapsed_ms = round((time.perf_counter() - start) * 1000)
+        if not outcome.relevant_chunks:
+            return KnowledgeSearchResponse(
+                query=query,
+                abstained=True,
+                answer=None,
+                citations=[],
+                latency_ms=elapsed_ms,
+            )
+        citations = [
+            _chunk_to_citation(idx, chunk)
+            for idx, chunk in enumerate(outcome.relevant_chunks, start=1)
+        ]
+        return KnowledgeSearchResponse(
+            query=query,
+            abstained=False,
+            answer=None,
+            citations=citations,
+            latency_ms=elapsed_ms,
+        )
+
+    try:
+        result = generate_grounded_answer(
+            question=query,
+            chunks=outcome.relevant_chunks,
+            closest_chunks=outcome.closest_chunks,
+            llm_client=llm_client,
+            settings=settings,
+        )
+    except LLMUnavailableError as exc:
+        raise AppError(
+            status_code=503,
+            code="AI_UNAVAILABLE",
+            message="The AI answer service is temporarily unavailable.",
+        ) from exc
+
+    return KnowledgeSearchResponse(
+        query=query,
+        abstained=result.abstained,
+        answer=result.answer,
+        citations=result.citations if not result.abstained else result.closest_sources,
+        latency_ms=result.latency_ms,
+    )
