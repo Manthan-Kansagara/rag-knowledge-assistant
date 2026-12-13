@@ -34,9 +34,15 @@ class RetrievalOutcome:
     closest_chunks: list[RetrievedChunk]
 
 
-def build_document_access_filter(current_user: User) -> ColumnElement[bool]:
+def build_document_access_filter(
+    current_user: User,
+    *,
+    shared_only: bool = False,
+) -> ColumnElement[bool]:
     """Build SQL filter restricting retrieval to ready documents the user may read."""
     ready_filter = Document.status == DocumentStatus.READY.value
+    if shared_only:
+        return and_(ready_filter, Document.visibility == DocumentVisibility.SHARED.value)
     if current_user.role == UserRole.ADMIN.value:
         return ready_filter
     visibility_filter = or_(
@@ -53,6 +59,7 @@ def retrieve_vector_chunks(
     current_user: User,
     top_k: int,
     min_relevance: float | None = None,
+    shared_only: bool = False,
 ) -> list[RetrievedChunk]:
     """Retrieve top-k chunks by cosine similarity with SQL-level access filtering."""
     if top_k <= 0:
@@ -62,7 +69,7 @@ def retrieve_vector_chunks(
     stmt = (
         select(Chunk, Document.title, distance_expr.label("distance"))
         .join(Document, Chunk.document_id == Document.id)
-        .where(build_document_access_filter(current_user))
+        .where(build_document_access_filter(current_user, shared_only=shared_only))
         .order_by(distance_expr.asc())
         .limit(top_k)
     )
@@ -95,6 +102,7 @@ def retrieve_keyword_chunks(
     query: str,
     current_user: User,
     top_n: int,
+    shared_only: bool = False,
 ) -> list[RetrievedChunk]:
     """Retrieve top-N chunks via PostgreSQL full-text search with SQL-level access filtering."""
     cleaned_query = query.strip()
@@ -106,7 +114,10 @@ def retrieve_keyword_chunks(
     stmt = (
         select(Chunk, Document.title, rank_expr.label("kw_score"))
         .join(Document, Chunk.document_id == Document.id)
-        .where(build_document_access_filter(current_user), Chunk.tsv.op("@@")(ts_query))
+        .where(
+            build_document_access_filter(current_user, shared_only=shared_only),
+            Chunk.tsv.op("@@")(ts_query),
+        )
         .order_by(rank_expr.desc())
         .limit(top_n)
     )
@@ -198,6 +209,8 @@ def retrieve_chunks_with_candidates(
     settings: Settings,
     reranker: Reranker | None = None,
     min_relevance: float | None = None,
+    shared_only: bool = False,
+    top_k_override: int | None = None,
 ) -> RetrievalOutcome:
     """Retrieve accessible chunks (vector or hybrid RRF) plus closest candidates."""
     cleaned_query = query.strip()
@@ -211,36 +224,41 @@ def retrieve_chunks_with_candidates(
     if not vectors:
         return RetrievalOutcome(relevant_chunks=[], closest_chunks=[])
 
+    final_top_k = top_k_override if top_k_override is not None else settings.top_k
+    candidate_pool = max(settings.top_n, final_top_k)
     mode = settings.retrieval_mode.lower()
     if mode == "hybrid":
         vector_hits = retrieve_vector_chunks(
             db,
             query_embedding=vectors[0],
             current_user=current_user,
-            top_k=settings.top_n,
+            top_k=candidate_pool,
             min_relevance=None,
+            shared_only=shared_only,
         )
         keyword_hits = retrieve_keyword_chunks(
             db,
             query=cleaned_query,
             current_user=current_user,
-            top_n=settings.top_n,
+            top_n=candidate_pool,
+            shared_only=shared_only,
         )
-        all_candidates = fuse_rrf(vector_hits, keyword_hits, top_k=settings.top_k)
+        all_candidates = fuse_rrf(vector_hits, keyword_hits, top_k=final_top_k)
     else:
         all_candidates = retrieve_vector_chunks(
             db,
             query_embedding=vectors[0],
             current_user=current_user,
-            top_k=settings.top_k,
+            top_k=final_top_k,
             min_relevance=None,
+            shared_only=shared_only,
         )
 
     active_reranker = reranker if reranker is not None else NoOpReranker()
     ranked_candidates = active_reranker.rerank(
         query=cleaned_query,
         chunks=all_candidates,
-        top_k=settings.top_k,
+        top_k=final_top_k,
     )
     threshold = settings.min_relevance if min_relevance is None else min_relevance
     relevant = [
@@ -260,6 +278,7 @@ def retrieve_chunks(
     settings: Settings,
     reranker: Reranker | None = None,
     min_relevance: float | None = None,
+    shared_only: bool = False,
 ) -> list[RetrievedChunk]:
     """Embed a user query and retrieve accessible top-k chunks passing relevance."""
     return retrieve_chunks_with_candidates(
@@ -270,4 +289,5 @@ def retrieve_chunks(
         settings=settings,
         reranker=reranker,
         min_relevance=min_relevance,
+        shared_only=shared_only,
     ).relevant_chunks
