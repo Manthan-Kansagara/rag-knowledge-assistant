@@ -18,10 +18,12 @@ _initial_settings = get_settings()
 auth_rate_limiter = SlidingWindowRateLimiter(
     max_requests=_initial_settings.auth_rate_limit_max_requests,
     window_seconds=_initial_settings.auth_rate_limit_window_seconds,
+    redis_url=_initial_settings.redis_url,
 )
 refresh_rate_limiter = SlidingWindowRateLimiter(
     max_requests=_initial_settings.refresh_rate_limit_max_requests,
     window_seconds=_initial_settings.refresh_rate_limit_window_seconds,
+    redis_url=_initial_settings.redis_url,
 )
 
 

@@ -38,3 +38,22 @@ All metrics below were produced by running `eval/run_eval.py` against PostgreSQL
   2. Strict `AND` keyword matching rejected the natural phrasing *"how do you fix it?"*.
 - **Fix & measured improvement:**
   - Lowering `chunk_size_tokens` from `600` to `150` (with `25`-token overlap) isolated each runbook section into focused chunks (`5` -> `20` chunks total). `q13` and all 9 other diluted questions jumped above `MIN_RELEVANCE=0.35`, raising `Hit Rate @5` to **`1.0000`** and `MRR` to **`1.0000`**, while the live Groq `can_answer` gate preserved **`100%` abstention on all 10 unanswerable questions**.
+
+---
+
+## Phase 2 Cross-Encoder Reranking (`FlashRank`)
+
+We evaluated `FlashRankReranker` (`ms-marco-TinyBERT-L-2-v2`, ONNX runtime, candidate pool `TOP_N=20` -> `TOP_K=5` / `TOP_K=1`) on the same 45-question benchmark:
+
+| Mode | Reranker | Chunk Size / Overlap | Top-K | Hit Rate @K | Raw Hit Rate @K | MRR | Abstention Accuracy |
+|---|---|---|---:|---:|---:|---:|---:|
+| `hybrid` | Off (`NoOp`) | 600 / 80 | 5 | 0.7429 | 1.0000 | 0.7429 | 0.7333 |
+| `hybrid` | `FlashRank` | 600 / 80 | 5 | 0.7429 | 1.0000 | 0.7429 | 0.7333 |
+| `hybrid` | Off (`NoOp`) | 150 / 25 | 1 | 1.0000 | 1.0000 | 1.0000 | 0.8889 |
+| `hybrid` | `FlashRank` | 150 / 25 | 1 | 0.9714 | 1.0000 | 0.9714 | 0.8667 |
+| `hybrid` | `FlashRank` | 150 / 25 | 5 | **1.0000** | **1.0000** | **1.0000** | **0.8889** |
+
+### Reranker Observations
+1. At `chunk_size=150` (`top_k=5`), `FlashRank` maintained **`1.0000` Hit Rate @5** and **`1.0000` MRR** while replacing RRF rank scores (`~0.016`) with calibrated cross-encoder relevance probabilities (`0.003–0.987`).
+2. **Noise suppression vs bi-encoder cosine similarity:** For unanswerable distractors that passed the `0.35` bi-encoder threshold (`q36` CEO salary `vec=0.4865`, `q37` parking `vec=0.3534`, `q41` CFO `vec=0.4644`, `q44` `ERR-7777` `vec=0.3905`), `FlashRank` assigned very low cross-encoder scores (`0.0222`, `0.0126`, `0.0813`, `0.0036`), while assigning **`0.9720`** to exact-code question `q14` (`ERR-4108`) whose bi-encoder score was `0.2981`.
+3. **Why `_passes_relevance` was preserved:** Because retrieval relevance gating still uses bi-encoder cosine similarity + keyword match (`_passes_relevance`), `top_k=1` showed 1 extra abstention (`q14` where chunk #1 had `vec=0.2981, kw=None` despite `rerank_score=0.9720`), illustrating why cross-encoder gating or `top_k >= 3` is paired with reranking in production.

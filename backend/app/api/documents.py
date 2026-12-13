@@ -16,6 +16,7 @@ from app.models.user import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.document import DocumentResponse, DocumentVisibilityUpdate
 from app.services import document_service
+from app.services.ingestion_queue import RedisIngestionQueue
 from app.services.ingestion_service import ingest_document
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -24,6 +25,7 @@ _initial_settings = get_settings()
 upload_rate_limiter = SlidingWindowRateLimiter(
     max_requests=_initial_settings.upload_rate_limit_max_requests,
     window_seconds=_initial_settings.upload_rate_limit_window_seconds,
+    redis_url=_initial_settings.redis_url,
 )
 
 
@@ -62,6 +64,13 @@ def upload_document(
         upload_dir=upload_dir,
         max_upload_bytes=settings.max_upload_bytes,
     )
+    queue = RedisIngestionQueue.from_settings(settings)
+    if queue is not None and queue.enqueue(
+        document_id=document.id,
+        upload_dir=str(upload_dir),
+    ):
+        return DocumentResponse.model_validate(document)
+
     background_tasks.add_task(
         ingest_document,
         document_id=document.id,

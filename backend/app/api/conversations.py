@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_embedder, get_llm_client
+from app.api.deps import get_current_user, get_embedder, get_llm_client, get_reranker
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.db.session import get_db
@@ -22,6 +22,7 @@ from app.schemas.conversation import (
     FeedbackResponse,
 )
 from app.services import conversation_service
+from app.services.reranker_service import Reranker
 
 router = APIRouter(tags=["conversations"])
 
@@ -29,6 +30,7 @@ _initial_settings = get_settings()
 ask_rate_limiter = SlidingWindowRateLimiter(
     max_requests=_initial_settings.ask_rate_limit_max_requests,
     window_seconds=_initial_settings.ask_rate_limit_window_seconds,
+    redis_url=_initial_settings.redis_url,
 )
 
 
@@ -113,6 +115,7 @@ def ask_question(
     settings: Annotated[Settings, Depends(get_settings)],
     embedder: Annotated[Embedder, Depends(get_embedder)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
+    reranker: Annotated[Reranker, Depends(get_reranker)],
 ) -> AskQuestionResponse:
     """Ask a question inside a conversation and receive a grounded cited answer."""
     convo, user_msg, assistant_msg = conversation_service.ask_in_conversation(
@@ -123,6 +126,7 @@ def ask_question(
         embedder=embedder,
         llm_client=llm_client,
         settings=settings,
+        reranker=reranker,
     )
     return AskQuestionResponse(
         conversation=convo,

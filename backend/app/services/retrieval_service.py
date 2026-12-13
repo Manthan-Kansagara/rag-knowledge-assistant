@@ -225,7 +225,11 @@ def retrieve_chunks_with_candidates(
         return RetrievalOutcome(relevant_chunks=[], closest_chunks=[])
 
     final_top_k = top_k_override if top_k_override is not None else settings.top_k
+    active_reranker = reranker if reranker is not None else NoOpReranker()
+    is_reranking = not isinstance(active_reranker, NoOpReranker)
     candidate_pool = max(settings.top_n, final_top_k)
+    pre_rerank_limit = candidate_pool if is_reranking else final_top_k
+
     mode = settings.retrieval_mode.lower()
     if mode == "hybrid":
         vector_hits = retrieve_vector_chunks(
@@ -243,18 +247,17 @@ def retrieve_chunks_with_candidates(
             top_n=candidate_pool,
             shared_only=shared_only,
         )
-        all_candidates = fuse_rrf(vector_hits, keyword_hits, top_k=final_top_k)
+        all_candidates = fuse_rrf(vector_hits, keyword_hits, top_k=pre_rerank_limit)
     else:
         all_candidates = retrieve_vector_chunks(
             db,
             query_embedding=vectors[0],
             current_user=current_user,
-            top_k=final_top_k,
+            top_k=pre_rerank_limit,
             min_relevance=None,
             shared_only=shared_only,
         )
 
-    active_reranker = reranker if reranker is not None else NoOpReranker()
     ranked_candidates = active_reranker.rerank(
         query=cleaned_query,
         chunks=all_candidates,
