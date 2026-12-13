@@ -51,6 +51,18 @@ class Settings(BaseSettings):
     top_k: int = 5
     min_relevance: float = 0.35
 
+    reranker_enabled: bool = False
+    reranker_model: str = "ms-marco-TinyBERT-L-2-v2"
+    reranker_cache_dir: str = "./.cache/flashrank"
+
+    redis_url: str = ""
+    ingestion_queue_enabled: bool = False
+
+    langfuse_enabled: bool = False
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+
     auth_rate_limit_max_requests: int = 10
     auth_rate_limit_window_seconds: int = 60
     refresh_rate_limit_max_requests: int = 60

@@ -35,6 +35,11 @@ from app.models.user import User, UserRole  # noqa: E402
 from app.services.chunker_service import chunk_document  # noqa: E402
 from app.services.parser_service import parse_document  # noqa: E402
 from app.services.qa_service import generate_grounded_answer  # noqa: E402
+from app.services.reranker_service import (  # noqa: E402
+    NoOpReranker,
+    Reranker,
+    build_reranker,
+)
 from app.services.retrieval_service import (  # noqa: E402
     RetrievedChunk,
     retrieve_chunks_with_candidates,
@@ -76,6 +81,7 @@ class EvalSummary:
     timestamp_utc: str
     commit_hash: str
     retrieval_mode: str
+    reranker_enabled: bool
     chunk_size_tokens: int
     chunk_overlap_tokens: int
     chunk_count: int
@@ -255,6 +261,7 @@ def run_evaluation(
     dataset_path: Path = DEFAULT_DATASET_PATH,
     llm_client: LLMClient | None = None,
     llm_delay_s: float = 0.0,
+    reranker: Reranker | None = None,
 ) -> EvalSummary:
     """Ingest eval docs into an isolated test user, evaluate all questions, and clean up."""
     questions = load_dataset(dataset_path)
@@ -296,6 +303,7 @@ def run_evaluation(
                 timeout_s=settings.embedding_timeout_seconds,
             )
 
+            active_reranker = reranker if reranker is not None else build_reranker(settings)
             for item in questions:
                 outcome = retrieve_chunks_with_candidates(
                     db,
@@ -303,6 +311,7 @@ def run_evaluation(
                     current_user=eval_user,
                     embedder=embedder,
                     settings=settings,
+                    reranker=active_reranker,
                 )
                 abstained = len(outcome.relevant_chunks) == 0
                 answer_preview: str | None = None
@@ -407,6 +416,7 @@ def run_evaluation(
         timestamp_utc=datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
         commit_hash=_current_git_hash(),
         retrieval_mode=settings.retrieval_mode,
+        reranker_enabled=not isinstance(active_reranker, NoOpReranker),
         chunk_size_tokens=settings.chunk_size_tokens,
         chunk_overlap_tokens=settings.chunk_overlap_tokens,
         chunk_count=chunk_count,
@@ -442,6 +452,7 @@ def _parse_args() -> argparse.Namespace:
         default=REPO_ROOT / ".local" / "eval_embeddings_cache.json",
     )
     parser.add_argument("--live-llm", action="store_true")
+    parser.add_argument("--rerank", action="store_true")
     parser.add_argument("--llm-delay", type=float, default=0.0)
     parser.add_argument("--json-out", type=Path, default=None)
     return parser.parse_args()
@@ -463,6 +474,8 @@ def main() -> None:
         updates["top_n"] = args.top_n
     if args.min_relevance is not None:
         updates["min_relevance"] = args.min_relevance
+    if args.rerank:
+        updates["reranker_enabled"] = True
 
     settings = base_settings.model_copy(update=updates)
     test_db_url = os.getenv(
@@ -496,7 +509,8 @@ def main() -> None:
     )
 
     print(
-        f"Eval [{summary.retrieval_mode}] chunk_size={summary.chunk_size_tokens} "
+        f"Eval [{summary.retrieval_mode} rerank={summary.reranker_enabled}] "
+        f"chunk_size={summary.chunk_size_tokens} "
         f"overlap={summary.chunk_overlap_tokens} chunks={summary.chunk_count} "
         f"top_k={summary.top_k} min_rel={summary.min_relevance} commit={summary.commit_hash}"
     )
