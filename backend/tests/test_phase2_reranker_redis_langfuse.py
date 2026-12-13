@@ -281,6 +281,14 @@ def test_redis_ingestion_queue_roundtrip_and_upload_routing(
 
     broken_queue = RedisIngestionQueue(redis_client=_FakeRedisClient(fail_error=RedisError("down")))
     assert broken_queue.enqueue(document_id=doc_id, upload_dir="./uploads") is False
+    assert broken_queue.dequeue(timeout_seconds=1) is None
+
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    timed_out_queue = RedisIngestionQueue(
+        redis_client=_FakeRedisClient(fail_error=RedisTimeoutError("socket timeout"))
+    )
+    assert timed_out_queue.dequeue(timeout_seconds=5) is None
 
     # Verify upload endpoint pushes to queue when RedisIngestionQueue.from_settings returns a queue.
     routed_queue = RedisIngestionQueue(redis_client=_FakeRedisClient())

@@ -13,7 +13,7 @@ def run_worker(*, once: bool = False) -> None:
     """Consume queued document ingestion jobs from Redis and process them."""
     settings = get_settings()
     configure_logging(settings.log_level)
-    queue = RedisIngestionQueue.from_settings(settings)
+    queue = RedisIngestionQueue.from_settings(settings, for_worker=True)
     if queue is None:
         raise RuntimeError(
             "Redis ingestion worker requires REDIS_URL and INGESTION_QUEUE_ENABLED=true."

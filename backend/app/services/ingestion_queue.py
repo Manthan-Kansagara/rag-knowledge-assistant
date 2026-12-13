@@ -5,6 +5,7 @@ from typing import Any
 
 from redis import Redis
 from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.core.config import Settings
 from app.core.logging import get_logger
@@ -32,10 +33,21 @@ class RedisIngestionQueue:
         self._queue_name = queue_name
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> "RedisIngestionQueue | None":
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        for_worker: bool = False,
+    ) -> "RedisIngestionQueue | None":
         if not settings.ingestion_queue_enabled or not settings.redis_url.strip():
             return None
-        client = Redis.from_url(settings.redis_url.strip(), decode_responses=True)
+        # Worker BLPOP blocks up to 5s, so give the socket >5s to avoid racing Redis's server timer.
+        client = Redis.from_url(
+            settings.redis_url.strip(),
+            decode_responses=True,
+            socket_connect_timeout=5.0,
+            socket_timeout=15.0 if for_worker else 5.0,
+        )
         return cls(redis_client=client)
 
     def enqueue(self, *, document_id: uuid.UUID, upload_dir: str) -> bool:
@@ -55,7 +67,13 @@ class RedisIngestionQueue:
 
     def dequeue(self, *, timeout_seconds: int = 5) -> IngestionJob | None:
         """Pop one queued ingestion job using blocking pop (or return None on timeout)."""
-        item = self._redis.blpop(self._queue_name, timeout=timeout_seconds)
+        try:
+            item = self._redis.blpop(self._queue_name, timeout=timeout_seconds)
+        except RedisTimeoutError:
+            return None
+        except RedisError as exc:
+            logger.warning("redis_dequeue_failed err=%s", type(exc).__name__)
+            return None
         if not item:
             return None
         _, raw_payload = item
