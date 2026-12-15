@@ -8,8 +8,8 @@ const BENEFITS = [
     icon: SparklesIcon,
   },
   {
-    title: "Hybrid vector + keyword search",
-    description: "Combines semantic embeddings with Postgres full-text matching.",
+    title: "Smart semantic & keyword search",
+    description: "Combines meaning-based understanding with exact keyword search.",
     icon: SearchIcon,
   },
   {
@@ -46,7 +46,7 @@ export function AuthBrandPanel({ compact = false }: { compact?: boolean }) {
 
         <div className="mt-8 max-w-md lg:mt-20">
           <p className="mb-3 text-xs font-semibold uppercase tracking-[0.18em] text-blue-100/80">
-            Verified RAG workspace
+            Verified knowledge workspace
           </p>
           <p className="max-w-lg text-3xl font-semibold leading-[1.1] tracking-tight sm:text-4xl lg:text-5xl">
             Ask your docs. Trust the source.
