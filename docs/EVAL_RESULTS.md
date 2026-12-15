@@ -1,6 +1,6 @@
-# Evaluation Results
+# Evaluation Results (Internal 45-Question Benchmark)
 
-All metrics below were produced by running `eval/run_eval.py` against PostgreSQL 16 + `pgvector` (`rag_assistant_test`) over the 5 fictional company documents in `eval/docs/` and the 45-question benchmark in `eval/dataset.jsonl` (`35` answerable including exact error/policy codes, `10` unanswerable).
+All metrics below were produced by running `eval/run_eval.py` against PostgreSQL 16 + `pgvector` (`rag_assistant_test`) over the 5 fictional company documents in `eval/docs/` and the internal 45-question benchmark in `eval/dataset.jsonl` (`35` answerable including exact error/policy codes, `10` unanswerable). Because retrieval parameters were tuned on this internal set, these figures measure internal corpus regression quality rather than general out-of-domain accuracy.
 
 - **Date:** 2026-12-12 (UTC)
 - **Commit:** `54c57da`

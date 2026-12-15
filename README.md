@@ -6,7 +6,7 @@ A multi-user Retrieval-Augmented Generation (RAG) web application where users up
 
 **Live Demo:** https://rag-knowledge-assistant-rose.vercel.app
 
-*(Note: The backend runs on Render's free tier, so the first request after ~15 minutes of inactivity may take 30–60 seconds while the container wakes up.)*
+*(Note: The backend runs on Render's free tier, so the first request after ~15 minutes of inactivity may take 30–60 seconds while the container wakes up. Phase 2 upgrades—Redis ingestion queue, FlashRank reranker, and Langfuse tracing—live on the `phase2` branch and are deployed together in the unified [AI Ops Copilot](https://github.com/Manthan-Kansagara/ai-ops-copilot) platform.)*
 
 ---
 
@@ -17,7 +17,7 @@ A multi-user Retrieval-Augmented Generation (RAG) web application where users up
 - **Vector & Hybrid Search (`RRF`):** Supports pure `pgvector` HNSW cosine similarity (`vector` mode) and hybrid retrieval combining cosine similarity + PostgreSQL full-text search (`tsvector` + GIN index) via Reciprocal Rank Fusion (`k=60`, `hybrid` mode).
 - **Grounded Answers, Citations & Two-Stage Abstention:** System prompt stored in `backend/app/llm/prompts/rag_answer.md` treats `<context>` and `<question>` as untrusted data. Outputs are Pydantic-validated, citations `[1]`, `[2]` are reconstructed strictly from stored chunk metadata, and low-relevance or unanswerable queries abstain with up to 3 closest sources.
 - **Multi-Turn Conversations & Feedback:** Follow-up questions carry a bounded 6-message history window and blend prior turn context for retrieval, with atomic message persistence and thumbs up/down feedback.
-- **Measured Evaluation Suite:** 45-question benchmark (`eval/dataset.jsonl`) across 5 sample docs (`eval/docs/`) measuring `Hit Rate @5`, `MRR`, and abstention accuracy in [docs/EVAL_RESULTS.md](docs/EVAL_RESULTS.md).
+- **Internal Evaluation Benchmark:** Internal 45-question benchmark (`eval/dataset.jsonl`) across 5 sample docs (`eval/docs/`) measuring `Hit Rate @5`, `MRR`, and abstention accuracy in [docs/EVAL_RESULTS.md](docs/EVAL_RESULTS.md).
 - **Hardening & Production Packaging:** Per-IP auth rate limits, per-user upload & Q&A rate limits, request body size caps (`413`), security headers (`HSTS`, `X-Frame-Options`, `nosniff`), non-root `backend/Dockerfile`, and full GitHub Actions CI.
 
 ---
@@ -52,9 +52,9 @@ Detailed diagrams (request flow, ER model, and folder guide) live in [docs/ARCHI
 
 ---
 
-## Evaluation Summary
+## Evaluation Summary (Internal 45-Question Benchmark)
 
-Real measured runs of `eval/run_eval.py` against `eval/docs/` (5 docs, 45 questions: 35 answerable + 10 unanswerable) using OpenAI `text-embedding-3-small` and Groq `openai/gpt-oss-20b`:
+Real measured runs of `eval/run_eval.py` against the internal `eval/docs/` corpus (5 docs, 45 questions: 35 answerable + 10 unanswerable) using OpenAI `text-embedding-3-small` and Groq `openai/gpt-oss-20b`. Because chunking and search were tuned on this internal question set, treat these numbers as internal regression benchmarks rather than general out-of-domain accuracy:
 
 | Mode | Chunk Size (tokens) | Overlap | Chunks | LLM Gate | Hit Rate @5 | MRR | Abstention Accuracy |
 |---|---:|---:|---:|---|---:|---:|---:|
